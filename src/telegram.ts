@@ -4,6 +4,7 @@ import { FRAGMENT_CAP, ID_RE, overCap, pagePath, textContent, type Site, type St
 import { compose, labelFor } from "./compose";
 import { deleteDraft, draftForMessage } from "./drafts";
 import { blogroll, file, setPage, setRolled, unfile } from "./home";
+import { storePhoto, type PhotoSize } from "./media";
 import { mention } from "./mentions";
 import { writeNote } from "./notes";
 import { resolve } from "./resolve";
@@ -33,6 +34,10 @@ export type TgMessage = {
   // the part of the replied-to message the user selected, if any
   quote?: { text: string };
   pinned_message?: TgMessage;
+  // a photo arrives as its sizes, with an optional caption and no text; an album's photos share a media_group_id
+  photo?: PhotoSize[];
+  caption?: string;
+  media_group_id?: string;
 };
 export type TgUpdate = { update_id: number; message?: TgMessage; edited_message?: TgMessage };
 
@@ -87,46 +92,74 @@ async function inSub(db: D1Database, cfg: Config, m: TgMessage) {
 const FLAG = /^\s*\/fragment(?:@\w+)?(?=\s|$)\s*/i;
 const unflag = <T extends { text?: string }>(m: T): T => (m.text ? { ...m, text: m.text.replace(FLAG, "") } : m);
 
+// a photo is a post: its image above its caption, as Telegram shows it, and a first caption line "alt: …" is the
+// image's alt text. The two stand in as the message's text, so the rest of Pub reads it like any message
+async function withPhoto(m: TgMessage, db: D1Database, site: Site, cfg: Config): Promise<{ m: TgMessage & { text: string } } | { error: string }> {
+  const stored = await storePhoto(db, cfg.token, m.photo!);
+  if ("error" in stored) return stored;
+  let caption = (m.caption ?? "").replace(FLAG, "");
+  const alt = caption.match(/^alt:[^\S\n]*(.*)(?:\n|$)/i);
+  if (alt) caption = caption.slice(alt[0].length);
+  const image = `![${(alt?.[1] ?? "").replace(/[[\]\\]/g, "").trim()}](${site.origin}${stored.path})`;
+  return { m: { ...m, text: caption.trim() ? `${image}\n\n${caption.trim()}` : image } };
+}
+
+// one photo per post: an album arrives as a message per photo, and only one of them carries the caption
+const ALBUM = "not published: send one photo per post (albums aren't supported yet)";
+
 export async function handleUpdate(update: TgUpdate, db: D1Database, site: Site, cfg: Config) {
   if (update.edited_message) return handleEdit(update.edited_message, db, site, cfg);
-  const m = update.message;
-  if (m?.text?.startsWith("/") && (await inSub(db, cfg, m))) return () => handleSubCommand(m, db, cfg);
+  let m = update.message;
+  if (m?.text?.startsWith("/") && (await inSub(db, cfg, m))) return () => handleSubCommand(m!, db, cfg);
   if (m?.pinned_message && inPub(cfg, m)) return handlePin(m, m.pinned_message, null, db, site, cfg);
+  const photo = !!m?.photo?.length && !m.text && inPub(cfg, m);
+  if (photo) {
+    const sent = m!;
+    if (sent.media_group_id) return sent.caption ? () => reply(cfg, sent, ALBUM) : null;
+    if (await itemForMessage(db, sent.chat.id, sent.message_id)) return null;
+    const read = await withPhoto(sent, db, site, cfg);
+    if ("error" in read) return () => reply(cfg, sent, `not published: ${read.error}`);
+    m = read.m;
+  }
   if (!m?.text || !inPub(cfg, m)) return null;
-  const fragment = FLAG.test(m.text);
-  if (m.text.startsWith("/") && !fragment) return handlePubCommand(m, db, site, cfg);
+  const flagged = !photo && FLAG.test(m.text);
+  if (m.text.startsWith("/") && !flagged) return handlePubCommand(m, db, site, cfg);
 
   // Telegram retries webhooks; a message publishes at most once
   if (await itemForMessage(db, m.chat.id, m.message_id)) return null;
 
   // a reply to blyxt's "what changed?" is the note for the edit it holds, never a post of its own
-  const held = !fragment && m.reply_to_message && (await heldForAsk(db, m.chat.id, m.reply_to_message.message_id));
+  const held = !flagged && !photo && m.reply_to_message && (await heldForAsk(db, m.chat.id, m.reply_to_message.message_id));
   if (held) {
-    if (held.state === "held") return publishHeldEdit(m, held, m.text.trim(), db, site, cfg);
+    const note = m;
+    if (held.state === "held") return publishHeldEdit(note, held, note.text!.trim(), db, site, cfg);
     // a note that came too late is lost, so say so; a retried one for a published edit needs nothing
-    if (held.state === "dropped") return () => reply(cfg, m, `that edit was dropped, so the post stays at v${held.base_version}. edit it again to revise it`);
+    if (held.state === "dropped") return () => reply(cfg, note, `that edit was dropped, so the post stays at v${held.base_version}. edit it again to revise it`);
     return null;
   }
 
+  const sent = m;
   const post = unflag(m);
   if (!post.text!.trim()) return () => reply(cfg, m, "/fragment <text> publishes it as a fragment; without the flag, a post is a thread");
   const prefix = (await quotePrefix(db, site, post)) ?? (await linkPrefix(db, site, post));
   const md = (prefix?.md ?? "") + (prefix?.rest ?? post.text!).trim();
   const composed = await compose(db, site.origin, md);
-  if (!composed.ok) return () => reply(cfg, m, `not published: ${composed.error}. fix it and send it again`);
-  if (fragment && composed.thread) return () => reply(cfg, m, "not published: a fragment can't quote. send it without /fragment to publish a thread");
+  if (!composed.ok) return () => reply(cfg, sent, `not published: ${composed.error}. fix it and send it again`);
+  if (flagged && composed.thread) return () => reply(cfg, sent, "not published: a fragment can't quote. send it without /fragment to publish a thread");
+  // a photo is a fragment, unless it quotes: then it's a thread, as any quoting post is
+  const fragment = photo ? !composed.thread : flagged;
   if (fragment && overCap(md)) {
-    return () => reply(cfg, m, `not published: fragments stay within ${FRAGMENT_CAP.toLocaleString("en")} characters, and this is ${[...md].length.toLocaleString("en")}. trim it, or send it without /fragment to publish a thread`);
+    return () => reply(cfg, sent, `not published: fragments stay within ${FRAGMENT_CAP.toLocaleString("en")} characters, and this is ${[...md].length.toLocaleString("en")}. ${photo ? "trim the caption" : "trim it, or send it without /fragment to publish a thread"}`);
   }
   // a stub is a response, and one with nothing to say is a misuse (§10.6)
   if (composed.stub && !md.replace(/^!\[\[[^\]]*\]\]\n(?:>.*\n)*/, "").trim()) {
-    return () => reply(cfg, m, "not published: say something about it. a stub is a response, so it needs your words after the quote");
+    return () => reply(cfg, sent, "not published: say something about it. a stub is a response, so it needs your words after the quote");
   }
   const kind = fragment ? "fragment" : "thread";
-  const item = await publishNew(db, kind, { md, html: composed.html, transclusions: composed.transclusions, links: composed.links, stubOf: composed.stub }, { chatId: m.chat.id, messageId: m.message_id, prefix: prefix?.md });
+  const item = await publishNew(db, kind, { md, html: composed.html, transclusions: composed.transclusions, links: composed.links, stubOf: composed.stub }, { chatId: sent.chat.id, messageId: sent.message_id, prefix: prefix?.md });
   return async () => {
     await mention(db, site, item);
-    await reply(cfg, m, `published ${kind} v1${await stubNote(db, composed.stub, site, item.id)} → ${site.origin}${pagePath(item)}`);
+    await reply(cfg, sent, `published ${kind} v1${await stubNote(db, composed.stub, site, item.id)} → ${site.origin}${pagePath(item)}`);
   };
 }
 
@@ -208,6 +241,12 @@ async function linkPrefix(db: D1Database, site: Site, m: TgMessage) {
 
 // editing a published message publishes its next version
 async function handleEdit(message: TgMessage, db: D1Database, site: Site, cfg: Config) {
+  // an edited photo (its caption, or the photo swapped for another) reads as a photo post does
+  if (message.photo?.length && !message.text && inPub(cfg, message) && !message.media_group_id && (await itemForMessage(db, message.chat.id, message.message_id))) {
+    const read = await withPhoto(message, db, site, cfg);
+    if ("error" in read) return () => reply(cfg, message, `edit not published: ${read.error}. the post keeps its current version`);
+    message = read.m;
+  }
   if (!message.text || !inPub(cfg, message)) return null;
   const m = unflag(message) as TgMessage & { text: string };
   const link = await itemForMessage(db, m.chat.id, m.message_id);

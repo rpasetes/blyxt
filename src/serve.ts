@@ -1,6 +1,7 @@
 // Read side of the blyg: every protocol surface, rendered from D1 on request.
 import { archiveIndex, archivePage, blogrollOpml, collectionPage, feed, FEED_WINDOW, ID_RE, indexPage, itemDocument, itemPage, manifest, pagePath, pinnedDocument, pinnedPage, type Item, type Site } from "./blyg";
 import { blogroll, collection, collectionItems, menuOf } from "./home";
+import { serveMedia } from "./media";
 import { LAYERS, paceHistory, paceLayered } from "./pace";
 import { changelog, getItem, getPinned, lastUpdated, listItems, recentEvents } from "./store";
 
@@ -36,6 +37,7 @@ export async function serveBlyg(req: Request, db: D1Database, site: Site, path: 
     const order = paceLayered(await paceHistory(db)).flatMap(({ id, layer }) => (items.has(id) ? [{ ...items.get(id)!, layer: LAYERS[layer] }] : []));
     return respond(req, indexPage(site, order), "html");
   }
+  if (path.startsWith("media/")) return (await serveMedia(req, db, path)) ?? notFound(path);
   if (path === "archive/") return respond(req, archivePage(site, await listItems(db)), "html");
   if (path === "blyg.json") return json(req, manifest(site, await lastUpdated(db), (await blogroll(db)).length > 0));
   if (path === "blogroll.opml") {

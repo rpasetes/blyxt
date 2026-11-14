@@ -215,6 +215,21 @@ export function render(src: string, origin = "https://invalid./", links = new Ma
   }
 }
 
+// §5.4's media: the images a version shows from this blyg's own store, read from its markdown, so each version
+// lists its own (an image an edit drops leaves the list, and older versions keep serving it)
+export const MEDIA_PATH = /^media\/([0-9a-f]{64})\.(jpg|png)$/;
+export function mediaOf(src: string, origin: string) {
+  const media: { url: string; mime: string; alt: string }[] = [];
+  md.walkTokens(lex(src).tokens, (t) => {
+    if (t.type !== "image") return;
+    const { href, text } = t as Tokens.Image;
+    const url = href.startsWith(origin) ? href.slice(origin.length) : "";
+    const ext = url.match(MEDIA_PATH)?.[2];
+    if (ext && !media.some((m) => m.url === url)) media.push({ url, mime: ext === "png" ? "image/png" : "image/jpeg", alt: text });
+  });
+  return media;
+}
+
 // ids named by [[id]] links outside code, one per link in document order, repeats included (§10.3a)
 export function linkIds(src: string) {
   const ids: string[] = [];
@@ -277,7 +292,7 @@ export function itemDocument(site: Site, item: Item, changelog: Version[]) {
     content_md: item.content_md,
     content_html: item.content_html,
     content_hash: item.content_hash,
-    media: [],
+    media: item.kind === "withdrawn" ? [] : mediaOf(item.content_md, site.origin),
     // threads always carry it, a withdrawn thread's endcap as []; fragments omit it (§10.3)
     ...(item.authored_kind === "thread" ? { transclusions: item.kind === "withdrawn" ? [] : JSON.parse(item.transclusions ?? "[]") } : {}),
     // a withdrawn stub's endcap omits it, which is what stops it verifying as a stub (§10.6)
