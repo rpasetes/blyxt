@@ -1,7 +1,7 @@
 // Telegram webhook: Pub topic publishes, Sub topics manage subscriptions.
 // Bot API: https://core.telegram.org/bots/api
 import { FRAGMENT_CAP, ID_RE, overCap, pagePath, textContent, type Site, type StubOf } from "./blyg";
-import { compose, labelFor } from "./compose";
+import { compose, labelFor, type Composed } from "./compose";
 import { deleteDraft, draftForMessage } from "./drafts";
 import { blogroll, file, setPage, setRolled, unfile } from "./home";
 import { mention } from "./mentions";
@@ -115,15 +115,15 @@ export async function handleUpdate(update: TgUpdate, db: D1Database, site: Site,
   const composed = await compose(db, site.origin, md);
   if (!composed.ok) return () => reply(cfg, m, `not published: ${composed.error}. fix it and send it again`);
   if (fragment && composed.thread) return () => reply(cfg, m, "not published: a fragment can't quote. send it without /fragment to publish a thread");
-  if (fragment && overCap(md)) {
-    return () => reply(cfg, m, `not published: fragments stay within ${FRAGMENT_CAP.toLocaleString("en")} characters, and this is ${[...md].length.toLocaleString("en")}. trim it, or send it without /fragment to publish a thread`);
+  if (fragment && overCap(composed.md)) {
+    return () => reply(cfg, m, `not published: fragments stay within ${FRAGMENT_CAP.toLocaleString("en")} characters, and this is ${[...composed.md].length.toLocaleString("en")}. trim it, or send it without /fragment to publish a thread`);
   }
   // a stub is a response, and one with nothing to say is a misuse (§10.6)
-  if (composed.stub && !md.replace(/^!\[\[[^\]]*\]\]\n(?:>.*\n)*/, "").trim()) {
+  if (composed.stub && !composed.md.replace(/^!\[\[[^\]]*\]\]\n(?:>.*\n)*/, "").trim()) {
     return () => reply(cfg, m, "not published: say something about it. a stub is a response, so it needs your words after the quote");
   }
   const kind = fragment ? "fragment" : "thread";
-  const item = await publishNew(db, kind, { md, html: composed.html, transclusions: composed.transclusions, links: composed.links, stubOf: composed.stub }, { chatId: m.chat.id, messageId: m.message_id, prefix: prefix?.md });
+  const item = await publishNew(db, kind, { ...contentOf(composed), stubOf: composed.stub }, { chatId: m.chat.id, messageId: m.message_id, prefix: prefix?.md });
   return async () => {
     await mention(db, site, item);
     await reply(cfg, m, `published ${kind} v1${await stubNote(db, composed.stub, site, item.id)} → ${site.origin}${pagePath(item)}`);
@@ -154,6 +154,11 @@ async function quotePrefix(db: D1Database, site: Site, m: TgMessage): Promise<{ 
   const quote = followed ? await unframe(db, followed, m.quote?.text) : m.quote?.text.trim();
   return { md: `${await directive(db, site, id)}\n${quote ? quote.split("\n").map((l) => `> ${l}`.trimEnd()).join("\n") + "\n" : ""}\n` };
 }
+
+// what a publish takes from compose(): the words with their [TK]impyrt marks stripped, and each pasted span's
+// disclosure, already marked in the HTML
+const contentOf = (c: Extract<Composed, { ok: true }>) =>
+  ({ md: c.md, html: c.html, transclusions: c.transclusions, links: c.links, ...(c.generated.length ? { generated: c.generated, spans: true } : {}) });
 
 // the changelog note a publish carried, as its reply says it; one the model wrote is marked so
 const noteLine = (note: string | null | undefined, generated: boolean) => (note ? `\nnote${generated ? " (written by the model)" : ""}: ${note}` : "");
@@ -225,13 +230,13 @@ async function handleEdit(message: TgMessage, db: D1Database, site: Site, cfg: C
   if (!composed.ok) return () => reply(cfg, m, `edit not published: ${composed.error}. the post keeps its current version`);
   // the kind is fixed when a post is first published: it decides the page's address
   const current = await getItem(db, link.item_id);
-  if (current?.authored_kind === "fragment" && overCap(md)) {
-    return () => reply(cfg, m, `edit not published: fragments stay within ${FRAGMENT_CAP.toLocaleString("en")} characters, and this is ${[...md].length.toLocaleString("en")}. trim it, or send it as a new message to publish a thread`);
+  if (current?.authored_kind === "fragment" && overCap(composed.md)) {
+    return () => reply(cfg, m, `edit not published: fragments stay within ${FRAGMENT_CAP.toLocaleString("en")} characters, and this is ${[...composed.md].length.toLocaleString("en")}. trim it, or send it as a new message to publish a thread`);
   }
   if (composed.thread && current?.authored_kind === "fragment") {
     return () => reply(cfg, m, "edit not published: a fragment can't quote. send it as a new message (or reply to the post you're quoting)");
   }
-  const edited = await publishEdit(db, link.item_id, { md, html: composed.html, transclusions: composed.transclusions, links: composed.links }, m.chat.id, (before) => writeNote(cfg.anthropicKey, before, md));
+  const edited = await publishEdit(db, link.item_id, contentOf(composed), m.chat.id, (before) => writeNote(cfg.anthropicKey, before, composed.md));
   if (!edited) {
     if ((await getItem(db, link.item_id))?.kind !== "withdrawn") return null;
     return () => reply(cfg, m, "edit not published: this post is withdrawn. reply /republish to it to bring it back with this text");
@@ -394,7 +399,7 @@ async function handleDraftCommand(m: TgMessage, name: "publish" | "discard", db:
   const marked = generated ? " (marked machine-generated)" : "";
 
   if (draft.item_id) {
-    const c = { md: draft.content_md, html: composed.html, transclusions: composed.transclusions, links: composed.links, generated };
+    const c = generated ? { ...contentOf(composed), generated } : contentOf(composed);
     // every version has a note: the draft's, else yours as /publish <note>, else one Haiku writes from the version
     // it revises; with none of those it waits for yours
     const given = draft.note ?? (note || null);
@@ -419,7 +424,7 @@ async function handleDraftCommand(m: TgMessage, name: "publish" | "discard", db:
     };
   }
   const kind = draft.fragment ? "fragment" : "thread";
-  const item = await publishNew(db, kind, { md: draft.content_md, html: composed.html, transclusions: composed.transclusions, links: composed.links, generated, stubOf: composed.stub }, { chatId: m.chat.id, messageId: draft.message_id! });
+  const item = await publishNew(db, kind, { ...(generated ? { ...contentOf(composed), generated } : contentOf(composed)), stubOf: composed.stub }, { chatId: m.chat.id, messageId: draft.message_id! });
   await deleteDraft(db, draft.id);
   return async () => {
     await mention(db, site, item);
@@ -437,19 +442,25 @@ async function handleRepublish(m: TgMessage, id: string, note: string | null, db
   const repliedTo = m.reply_to_message && (await itemForMessage(db, m.chat.id, m.reply_to_message.message_id));
   const text = repliedTo?.item_id === id && m.reply_to_message?.from?.id === cfg.ownerId && unflag(m.reply_to_message).text?.trim();
   const last = text ? null : await lastContent(db, id);
-  const md = text ? (repliedTo.prefix ?? "") + text : last?.content_md;
-  if (!md) return () => reply(cfg, m, "nothing to republish: this post never had content");
-  const composed = await compose(db, site.origin, md, id);
+  const src = text ? (repliedTo.prefix ?? "") + text : last?.content_md;
+  if (!src) return () => reply(cfg, m, "nothing to republish: this post never had content");
+  const composed = await compose(db, site.origin, src, id);
   if (!composed.ok) return () => reply(cfg, m, `not republished: ${composed.error}. edit the post, then /republish again`);
   if (composed.thread && item.authored_kind === "fragment") return () => reply(cfg, m, "not republished: a fragment can't quote. edit out the ![[id]] line, then /republish again");
-  if (item.authored_kind === "fragment" && overCap(md)) return () => reply(cfg, m, `not republished: fragments stay within ${FRAGMENT_CAP.toLocaleString("en")} characters. trim the post, then /republish again`);
+  if (item.authored_kind === "fragment" && overCap(composed.md)) return () => reply(cfg, m, `not republished: fragments stay within ${FRAGMENT_CAP.toLocaleString("en")} characters. trim the post, then /republish again`);
+  // the last content's disclosure comes back with it: a generated body is marked whole again, but pasted spans
+  // were marked from your message's [TK]impyrt, which the stored words no longer carry
   const generated = last?.generated ? JSON.parse(last.generated) : undefined;
+  if (generated && !last!.content_html.startsWith('<div class="blyg-tk-gen">')) {
+    return () => reply(cfg, m, "not republished: its pasted AI text was marked from your message. reply /republish to that message, so blyxt can read its [TK]impyrt again");
+  }
+  const md = composed.md;
   // with no note of yours, one is written from the last words it published; the same words back get none
   const before = note ? null : (last ?? (await lastContent(db, id)))?.content_md;
   const auto = before && before !== md ? await writeNote(cfg.anthropicKey, before, md) : null;
   // bringing back different words is a revision, and a revision says what changed
   if (before && before !== md && !auto) return () => reply(cfg, m, "not republished: the words differ from what it last published, so it needs a changelog note. reply /republish <what changed>");
-  const next = await republish(db, id, { md, html: composed.html, transclusions: composed.transclusions, links: composed.links, generated }, note ?? auto, !!auto);
+  const next = await republish(db, id, generated ? { ...contentOf(composed), generated } : contentOf(composed), note ?? auto, !!auto);
   if (!next) return null;
   return async () => {
     await reply(cfg, m, `republished v${next.version} → ${site.origin}${pagePath(next)}${noteLine(auto, true)}`);

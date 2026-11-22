@@ -2,6 +2,7 @@
 // makes it an item. Telegram stays the point of publish; a leaked token can only propose.
 import { directives, FRAGMENT_CAP, ID_RE, newId, now, overCap, pagePath, type Generated, type Item, type Site } from "./blyg";
 import { compose, resolveQuote } from "./compose";
+import { impyrt } from "./impyrt";
 import { getItem } from "./store";
 import { tg, type Config } from "./telegram";
 import { toTelegramHtml } from "./tghtml";
@@ -96,6 +97,11 @@ export async function handleDraftRequest(req: Request, db: D1Database, site: Sit
     if (directives(md).length) return fail(400, "a generated draft can't quote yet: blyxt marks the whole body as generated");
   }
 
+  // what would publish: the words with any [TK]impyrt marks stripped (compose() reports a malformed one)
+  const marked = impyrt(md);
+  const bare = "error" in marked ? md : marked.md;
+  if (generated && "spans" in marked && marked.spans.length) return fail(400, "a generated draft is marked as generated whole, so it can't also mark [TK]impyrt spans");
+
   // a revision draft names the post it revises, by id or page link; it keeps that post's kind
   let item: Item | null = null;
   if (body!.update !== undefined) {
@@ -103,13 +109,13 @@ export async function handleDraftRequest(req: Request, db: D1Database, site: Sit
     item = id && ID_RE.test(id) ? await getItem(db, id) : null;
     if (!item) return fail(404, "update names no post on this blyg");
     if (item.kind === "withdrawn") return fail(409, "that post is withdrawn: /republish it in Pub first");
-    if (item.content_md === md) return fail(400, "the revision doesn't change the post");
-    if (item.authored_kind === "fragment" && overCap(md)) return fail(400, `fragments stay within ${FRAGMENT_CAP.toLocaleString("en")} characters`);
+    if (item.content_md === bare) return fail(400, "the revision doesn't change the post");
+    if (item.authored_kind === "fragment" && overCap(bare)) return fail(400, `fragments stay within ${FRAGMENT_CAP.toLocaleString("en")} characters`);
   } else if (note) return fail(400, "a note describes a revision; a new post has none");
   // a new post is a thread unless flagged a fragment; a revision keeps its post's kind
   const fragment = body!.fragment === true;
   if (fragment && item) return fail(400, "a revision keeps its post's kind");
-  if (fragment && overCap(md)) return fail(400, `fragments stay within ${FRAGMENT_CAP.toLocaleString("en")} characters`);
+  if (fragment && overCap(bare)) return fail(400, `fragments stay within ${FRAGMENT_CAP.toLocaleString("en")} characters`);
 
   const composed = await compose(db, site.origin, md, item?.id);
   if (!composed.ok) return fail(422, composed.error);
@@ -128,7 +134,7 @@ export async function handleDraftRequest(req: Request, db: D1Database, site: Sit
     ? [
         `📝 <b>revision draft</b> · v${item.version} → v${item.version + 1} of ${esc(site.origin + pagePath(item))}`,
         note ? `note${draft.note_generated ? " (written by the client)" : ""}: <i>${esc(note)}</i>` : "no note",
-        `changes: ${changes(item.content_md, md)}`,
+        `changes: ${changes(item.content_md, bare)}`,
       ]
     : [`📝 <b>draft</b> · ${kind} · ${chars.toLocaleString("en")} characters`];
   if (generated) head.push(`generated${generated.model ? ` by ${esc(generated.model)}` : ""}: it publishes marked as machine-generated`);
