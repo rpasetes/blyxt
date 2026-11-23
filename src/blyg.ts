@@ -227,10 +227,18 @@ export function directives(src: string) {
   return lex(src).directives.map(({ id, versioned, selection }) => ({ id, versioned, selection }));
 }
 
-// §10.2's text content: tags stripped, whitespace collapsed within a block, block boundaries as line breaks
+// §2's text content (decision #118), what §10.2's partial check and selector.exact read: (a) script, style and
+// comments go with their contents; (b) block boundaries at these elements' tags and at br and hr; (c) other tags
+// stripped; (d) character references decoded; (e) whitespace collapsed within each run, the source's newlines and
+// decoded ones included, and trimmed; (f) empty runs dropped; (g) runs joined by a line feed
+const BOUNDARY = /<\/?(?:p|h[1-6]|li|ul|ol|dl|dt|dd|blockquote|pre|div|table|thead|tbody|tfoot|tr|td|th|figure|figcaption|section|article|aside|header|footer|details|summary|br|hr)\b[^>]*>/gi;
 export function textContent(html: string) {
-  return decode(html.replace(/\s+/g, " ").replace(/<\/?(p|div|h[1-6]|li|ul|ol|blockquote|pre|tr|table|hr|br|figure|figcaption|section|article)\b[^>]*>/gi, "\n").replace(/<[^>]*>/g, ""))
-    .split("\n").map((l) => l.replace(/[^\S\n]+/g, " ").trim()).filter(Boolean).join("\n");
+  return html
+    .replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+    .split(BOUNDARY)
+    .map((run) => decode(run.replace(/<[^>]*>/g, "")).replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join("\n");
 }
 const cdata = (s: string) => `<![CDATA[${s.replace(/]]>/g, "]]]]><![CDATA[>")}]]>`;
 const rfc822 = (iso: string) => new Date(iso).toUTCString();

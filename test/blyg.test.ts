@@ -110,6 +110,12 @@ test("directives bake snapshots; nested and inert ones stay text", () => {
 
 test("text content keeps block boundaries as line breaks", () => {
   expect(textContent("<p>one  <b>two</b>\nthree</p><ul><li>a &amp; b</li></ul>")).toBe("one two three\na & b");
+  // §2 (#118): every listed boundary, decoded newlines collapse within a run, script and style go with their contents
+  expect(textContent("<table><tr><td>a</td><td>b</td></tr></table>")).toBe("a\nb");
+  expect(textContent("<dl><dt>term</dt><dd>meaning</dd></dl>")).toBe("term\nmeaning");
+  expect(textContent("<p>x &#10; y</p>")).toBe("x y");
+  expect(textContent("<style>p{}</style><!-- c --><p>kept</p><script>1</script>")).toBe("kept");
+  expect(textContent("<details><summary>s</summary>body</details><aside>a</aside>")).toBe("s\nbody\na");
 });
 
 test("relative URLs in content_html become absolute", () => {
