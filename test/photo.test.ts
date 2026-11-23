@@ -117,3 +117,13 @@ test("a withdrawn photo post lists no media, and its image stays served for the 
   const path = `media/${await sha(JPEG)}.jpg`;
   expect((await serveBlyg(new Request(SITE.origin + path), db, SITE, path)).status).toBe(200);
 });
+
+test("a caption's [TK]impyrt is stripped and marked like any post's", async () => {
+  const db = d1();
+  telegram();
+  await photo(db, { caption: "alt: a chart\nmine, then [TK]impyrt claude=its gloss[/TK]" });
+  const d = await doc(db);
+  expect(d.content_md).toBe(`![a chart](media/${await sha(JPEG)}.jpg)\n\nmine, then its gloss`);
+  expect(d.content_html).toContain('mine, then <span class="blyg-tk-gen">its gloss</span>');
+  expect(d.generated).toEqual([{ sources: [], model: "claude" }]);
+});
