@@ -21,7 +21,7 @@ function network(answer?: string | (() => Response | Promise<Response>)) {
     if (url === HAIKU) {
       asked.push({ headers: init?.headers as Record<string, string>, body: JSON.parse(String(init?.body)) });
       if (typeof answer === "function") return answer();
-      return Response.json({ content: [{ type: "text", text: answer ?? "" }] });
+      return Response.json({ stop_reason: "end_turn", content: [{ type: "thinking", thinking: "", signature: "s" }, { type: "text", text: answer ?? "" }] });
     }
     if (url.endsWith("/sendMessage")) sent.push(JSON.parse(String(init?.body)).text);
     if (url.endsWith("/editMessageText")) edits.push(JSON.parse(String(init?.body)));
@@ -56,6 +56,7 @@ test("with a key, an edit with no note of yours publishes with one Haiku wrote, 
   // Haiku, by key, sees what changed rather than the whole post
   expect(asked[0].headers["x-api-key"]).toBe(KEY);
   expect(asked[0].body.model).toBe(NOTE_MODEL);
+  expect([asked[0].body.max_tokens, asked[0].body.output_config]).toEqual([1024, { effort: "low" }]);
   expect(JSON.stringify(asked[0].body.messages)).toContain("Removed lines:\\nfirst take on feeds");
 });
 
@@ -103,6 +104,11 @@ test("a failed, slow, empty or too-long answer is no note, so the edit is held",
   expect(await notes(db)).toEqual([null]);
   for (const answer of ["", "x".repeat(201), () => { throw new Error("down"); }]) {
     network(answer as never);
+    expect(await writeNote(KEY, "a", "b")).toBeNull();
+  }
+  // thinking that ran out the cap, or a refusal, leaves no sentence to trust
+  for (const stop_reason of ["max_tokens", "refusal"]) {
+    network(() => Response.json({ stop_reason, content: [{ type: "thinking", thinking: "", signature: "s" }, { type: "text", text: "Fixed a" }] }));
     expect(await writeNote(KEY, "a", "b")).toBeNull();
   }
   globalThis.fetch = ((_: unknown, init?: RequestInit) => new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("timeout"))))) as typeof fetch;
