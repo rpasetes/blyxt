@@ -4,6 +4,9 @@
 
 export const NOTE_MODEL = "claude-haiku-5-5";
 const TIMEOUT_MS = 8000;
+// Haiku 5.5 thinks by default and its thinking counts toward max_tokens: low effort keeps a one-line note quick, and
+// the cap leaves room for thinking before the sentence
+const MAX_TOKENS = 1024;
 const MAX_NOTE = 200;
 // what the model sees of a change: the lines removed and added, cut to this much each
 const MAX_DIFF = 3000;
@@ -43,14 +46,16 @@ export async function writeNote(key: string | undefined, before: string, after: 
     const res = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({ model: NOTE_MODEL, max_tokens: 100, system: PROMPT, messages: [{ role: "user", content: change }] }),
+      body: JSON.stringify({ model: NOTE_MODEL, max_tokens: MAX_TOKENS, output_config: { effort: "low" }, system: PROMPT, messages: [{ role: "user", content: change }] }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
       console.error(`note: ${res.status} ${(await res.text()).slice(0, 200)}`);
       return null;
     }
-    const body = (await res.json()) as { content?: { type: string; text?: string }[] };
+    const body = (await res.json()) as { stop_reason?: string; content?: { type: string; text?: string }[] };
+    // a refusal, or a cap reached mid-thought, is no note: read the text block by type, never by position
+    if (body.stop_reason !== "end_turn") return null;
     const text = body.content?.find((c) => c.type === "text")?.text;
     if (typeof text !== "string") return null;
     // one line, no wrapping quotes, and short; a sentence cut mid-way is no note at all
