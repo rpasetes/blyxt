@@ -94,13 +94,15 @@ const unflag = <T extends { text?: string }>(m: T): T => (m.text ? { ...m, text:
 
 // a photo is a post: its image above its caption, as Telegram shows it, and a first caption line "alt: …" is the
 // image's alt text. The two stand in as the message's text, so the rest of Pub reads it like any message
+// the image is written relative, so content_md names it on whatever origin the blyg has (§5.2, #102); the bake
+// makes it absolute in content_html
 async function withPhoto(m: TgMessage, db: D1Database, site: Site, cfg: Config): Promise<{ m: TgMessage & { text: string } } | { error: string }> {
   const stored = await storePhoto(db, cfg.token, m.photo!);
   if ("error" in stored) return stored;
   let caption = (m.caption ?? "").replace(FLAG, "");
   const alt = caption.match(/^alt:[^\S\n]*(.*)(?:\n|$)/i);
   if (alt) caption = caption.slice(alt[0].length);
-  const image = `![${(alt?.[1] ?? "").replace(/[[\]\\]/g, "").trim()}](${site.origin}${stored.path})`;
+  const image = `![${(alt?.[1] ?? "").replace(/[[\]\\]/g, "").trim()}](${stored.path})`;
   return { m: { ...m, text: caption.trim() ? `${image}\n\n${caption.trim()}` : image } };
 }
 

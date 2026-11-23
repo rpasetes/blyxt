@@ -49,7 +49,8 @@ test("a photo publishes as a fragment: its image above the caption, stored by it
   const path = `media/${await sha(JPEG)}.jpg`;
   const d = await doc(db);
   expect(d.kind).toBe("fragment");
-  expect(d.content_md).toBe(`![a hibiscus](${SITE.origin}${path})\n\nmorning light`);
+  // relative in the source, so it follows the blyg if it moves; absolute in the bake (§5.2)
+  expect(d.content_md).toBe(`![a hibiscus](${path})\n\nmorning light`);
   expect(d.content_html).toContain(`<img src="${SITE.origin}${path}" alt="a hibiscus">`);
   expect(d.media).toEqual([{ url: path, mime: "image/jpeg", alt: "a hibiscus" }]);
   expect(replies[0]).toStartWith("published fragment v1 → https://me.example/blyg/f/");
@@ -72,7 +73,7 @@ test("a photo with no caption is just its image; a retried update publishes once
   await (await handleUpdate(update, db, SITE, CFG))?.();
   await (await handleUpdate(update, db, SITE, CFG))?.();
   expect(db.sqlite.query("SELECT COUNT(*) AS n FROM items").get()).toEqual({ n: 1 });
-  expect((await doc(db)).content_md).toBe(`![](${SITE.origin}media/${await sha(JPEG)}.jpg)`);
+  expect((await doc(db)).content_md).toBe(`![](media/${await sha(JPEG)}.jpg)`);
   expect(downloads).toEqual(["big"]);
 });
 

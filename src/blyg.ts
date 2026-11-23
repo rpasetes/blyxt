@@ -223,7 +223,10 @@ export function mediaOf(src: string, origin: string) {
   md.walkTokens(lex(src).tokens, (t) => {
     if (t.type !== "image") return;
     const { href, text } = t as Tokens.Image;
-    const url = href.startsWith(origin) ? href.slice(origin.length) : "";
+    // written relative or absolute, an image is this blyg's own media only when it resolves under its origin
+    let abs = "";
+    try { abs = new URL(href, origin).href; } catch { /* not a URL */ }
+    const url = abs.startsWith(origin) ? abs.slice(origin.length) : "";
     const ext = url.match(MEDIA_PATH)?.[2];
     if (ext && !media.some((m) => m.url === url)) media.push({ url, mime: ext === "png" ? "image/png" : "image/jpeg", alt: text });
   });
