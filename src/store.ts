@@ -37,7 +37,8 @@ export const itemForMessage = (db: D1Database, chatId: number, messageId: number
 // what a publish event says; html and transclusions come from compose(), which resolves and bakes;
 // generated is the provenance of a machine-generated body (§5.7)
 // links are the [[id]] links compose() resolved (§10.3a)
-export type Content = { md: string; html: string; transclusions: Transclusion[]; links?: Link[]; generated?: Generated[]; stubOf?: StubOf };
+// spans: html already marks each generated span ([TK]impyrt); otherwise a generated body is marked whole
+export type Content = { md: string; html: string; transclusions: Transclusion[]; links?: Link[]; generated?: Generated[]; spans?: boolean; stubOf?: StubOf };
 const EMPTY: Content = { md: "", html: "", transclusions: [] };
 
 // threads record their transclusions on every version; fragments never carry the key (§10.3)
@@ -53,7 +54,7 @@ function stubJson(stub: StubOf | null | undefined, c: Content) {
 const linksOf = (c: Content) => (c.links?.length ? JSON.stringify(c.links) : null);
 const generatedOf = (c: Content) => (c.generated?.length ? JSON.stringify(c.generated) : null);
 // a generated body is marked in content_html too (§5.7)
-const htmlOf = (c: Content) => (c.generated?.length ? generatedBlock(c.html) : c.html);
+const htmlOf = (c: Content) => (c.generated?.length && !c.spans ? generatedBlock(c.html) : c.html);
 
 // new item at v1, linked to the Telegram message that wrote it (and the quote blyxt prefixed, for a reply)
 export async function publishNew(db: D1Database, kind: AuthoredKind, c: Content, source: { chatId: number; messageId: number; prefix?: string }) {
@@ -149,7 +150,7 @@ export type Held = { id: number; item_id: string; base_version: number; content:
 
 // one held edit per post: a later edit replaces the text it holds; returns whether it was already asked about
 async function hold(db: D1Database, item: Item, c: Content, chatId: number) {
-  const content = JSON.stringify({ md: c.md, html: c.html, transclusions: c.transclusions, links: c.links ?? [] });
+  const content = JSON.stringify({ md: c.md, html: c.html, transclusions: c.transclusions, links: c.links ?? [], ...(c.generated?.length ? { generated: c.generated, spans: c.spans } : {}) });
   const held = await heldFor(db, item.id);
   if (held && held.base_version === item.version) {
     await db.prepare("UPDATE held_edits SET content = ?, at = ? WHERE id = ?").bind(content, now(), held.id).run();
@@ -238,7 +239,7 @@ export async function withdraw(db: D1Database, id: string, note: string | null) 
 
 // the last content a withdrawn item published, and its provenance, to bring it back with
 export const lastContent = (db: D1Database, id: string) =>
-  db.prepare("SELECT content_md, generated FROM versions WHERE item_id = ? AND kind != 'withdrawn' ORDER BY version DESC LIMIT 1").bind(id).first<{ content_md: string; generated: string | null }>();
+  db.prepare("SELECT content_md, content_html, generated FROM versions WHERE item_id = ? AND kind != 'withdrawn' ORDER BY version DESC LIMIT 1").bind(id).first<{ content_md: string; content_html: string; generated: string | null }>();
 
 // a withdrawn item returns under its id: vN+1 with its authored kind (§9); null unless it is withdrawn
 export async function republish(db: D1Database, id: string, c: Content, note: string | null, noteGenerated = false) {

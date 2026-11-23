@@ -1,16 +1,22 @@
 // Publish-time resolution of a message's markdown (§10.1–10.2): what it links and what it quotes.
-import { directives, excerpt, linkIds, now, pagePath, render, textContent, type Link, type LinkTarget, type Snapshot, type StubOf, type Transclusion } from "./blyg";
+import { directives, excerpt, linkIds, now, pagePath, render, textContent, type Generated, type Link, type LinkTarget, type Snapshot, type StubOf, type Transclusion } from "./blyg";
+import { disclosed, impyrt, renderMarked } from "./impyrt";
 import { itemUrl } from "./resolve";
 import { getItem } from "./store";
 
 export type Composed =
+  // md: what publishes, its [TK]impyrt marks stripped; generated: one entry per pasted span (§5.7)
   // stub: the post a thread responds to, when it opens with a quote of it (§10.6)
-  | { ok: true; html: string; thread: boolean; transclusions: Transclusion[]; links: Link[]; stub?: StubOf }
+  | { ok: true; md: string; html: string; thread: boolean; transclusions: Transclusion[]; links: Link[]; generated: Generated[]; stub?: StubOf }
   | { ok: false; error: string };
 
 // self: the thread being edited, which may not quote itself, directly or through other local threads
 export async function compose(db: D1Database, origin: string, src: string, self?: string): Promise<Composed> {
-  src = src.replace(/\r\n?/g, "\n");
+  const marked = impyrt(src.replace(/\r\n?/g, "\n"));
+  if ("error" in marked) return { ok: false, error: marked.error };
+  src = marked.md;
+  // a baked quote is never marked as generated (§5.7, #102): a quote goes outside the pasted text
+  if (marked.spans.some((s) => directives(src.slice(s.start, s.end)).length)) return { ok: false, error: "a quote can't sit inside [TK]impyrt: put the ![[id]] line outside it" };
   const found = directives(src);
   if (found.some((d) => d.versioned)) return { ok: false, error: "![[id@vN]] is reserved by the spec and can't be published" };
 
@@ -34,7 +40,7 @@ export async function compose(db: D1Database, origin: string, src: string, self?
 
   // every [[id]] link resolves, and each is disclosed in links[], in order (§10.1, §10.3a)
   const links = new Map<string, LinkTarget & { origin?: string }>();
-  const disclosed: Link[] = [];
+  const linked: Link[] = [];
   for (const id of linkIds(src)) {
     let target = links.get(id);
     if (!target) {
@@ -42,13 +48,15 @@ export async function compose(db: D1Database, origin: string, src: string, self?
       if (typeof resolved === "string") return { ok: false, error: resolved };
       links.set(id, (target = resolved));
     }
-    disclosed.push(target.origin ? { id, origin: target.origin } : { id });
+    linked.push(target.origin ? { id, origin: target.origin } : { id });
   }
   // a thread that opens with a quote responds to it: blyxt's stub gesture is the quote itself
   const first = found.length && /^!\[\[/.test(src.trimStart()) ? found[0] : undefined;
   const target = first && quotes.get(first.id)!;
   const stub = target ? { origin: target.origin ?? origin, id: first.id, version: target.version, ...(target.cited ? { cited: target.cited } : {}) } : undefined;
-  return { ok: true, html: render(src, origin, links, quotes), thread: found.length > 0, transclusions, links: disclosed, ...(stub ? { stub } : {}) };
+  const html = renderMarked(src, marked.spans, (md) => render(md, origin, links, quotes));
+  if ("error" in html) return { ok: false, error: html.error };
+  return { ok: true, md: src, html: html.html, thread: found.length > 0, transclusions, links: linked, generated: disclosed(marked.spans), ...(stub ? { stub } : {}) };
 }
 
 // the publisher's own current snapshot (§10.2): a local post, else exactly one followed blyg's post as last read.
