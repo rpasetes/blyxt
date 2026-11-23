@@ -1,6 +1,6 @@
 // Telegram webhook: Pub topic publishes, Sub topics manage subscriptions.
 // Bot API: https://core.telegram.org/bots/api
-import { FRAGMENT_CAP, ID_RE, overCap, pagePath, textContent, type Site, type StubOf } from "./blyg";
+import { FRAGMENT_CAP, generatedBlock, ID_RE, overCap, pagePath, textContent, type Site, type StubOf } from "./blyg";
 import { compose, labelFor, type Composed } from "./compose";
 import { deleteDraft, draftForMessage } from "./drafts";
 import { blogroll, file, setPage, setRolled, unfile } from "./home";
@@ -238,7 +238,13 @@ async function handleEdit(message: TgMessage, db: D1Database, site: Site, cfg: C
   }
   const edited = await publishEdit(db, link.item_id, contentOf(composed), m.chat.id, (before) => writeNote(cfg.anthropicKey, before, composed.md));
   if (!edited) {
-    if ((await getItem(db, link.item_id))?.kind !== "withdrawn") return null;
+    const now = await getItem(db, link.item_id);
+    if (now?.kind !== "withdrawn") {
+      // the same words with new [TK]impyrt marks: blyxt versions a post only for new words, so say the marks didn't take
+      const marks = JSON.stringify(composed.generated);
+      if (!now || !composed.generated.length || marks === JSON.stringify(now.generated ? JSON.parse(now.generated) : [])) return null;
+      return () => reply(cfg, m, `edit not published: the words match v${now.version}, so its [TK]impyrt marks can't change what it discloses yet. change the words too, or send it as a new post`);
+    }
     return () => reply(cfg, m, "edit not published: this post is withdrawn. reply /republish to it to bring it back with this text");
   }
   // a link moved to another post: its new directive is the one later edits keep
@@ -451,7 +457,9 @@ async function handleRepublish(m: TgMessage, id: string, note: string | null, db
   // the last content's disclosure comes back with it: a generated body is marked whole again, but pasted spans
   // were marked from your message's [TK]impyrt, which the stored words no longer carry
   const generated = last?.generated ? JSON.parse(last.generated) : undefined;
-  if (generated && !last!.content_html.startsWith('<div class="blyg-tk-gen">')) {
+  // only a disclosure that marked the whole body can be rebuilt from the stored words: a post that merely opens
+  // with a pasted block would otherwise come back with the author's own words inside the wrapper
+  if (generated && generatedBlock(composed.html) !== last!.content_html) {
     return () => reply(cfg, m, "not republished: its pasted AI text was marked from your message. reply /republish to that message, so blyxt can read its [TK]impyrt again");
   }
   const md = composed.md;
